@@ -20,7 +20,7 @@ Claude Code · Codex · CC Switch · 一键更新 · Docker Desktop 集成检查
 | | 功能 | 说明 |
 |---|---|---|
 | 🤖 | **Claude Code** | 使用官方原生安装器；官方安装器下载中断时，自动改用 curl 断点续传并做 SHA256 校验 |
-| 🧠 | **Codex** | 使用 OpenAI 官方安装器 |
+| 🧠 | **Codex** | 使用 OpenAI 官方安装器，并自动安装沙箱依赖 bubblewrap |
 | 🔀 | **CC Switch** | 使用 [cc-switch-cli](https://github.com/SaladDay/cc-switch-cli) 官方安装器 |
 | 🔄 | **一键更新** | 只更新已安装的工具，没装的不会被额外安装 |
 | 🐳 | **Docker Desktop 检查** | 诊断 WSL Integration 状态，缺少 docker 组权限时可引导修复 |
@@ -222,6 +222,19 @@ curl -sI https://claude.ai/install.sh | head -1
 ```bash
 sed -i 's/\r$//' wsl-setup.sh
 ```
+
+</details>
+
+<details>
+<summary><b>Codex 启动时提示 could not find bubblewrap on PATH</b></summary>
+
+Codex 在 Linux / WSL 上用 bubblewrap 隔离执行的命令。现在安装或更新 Codex 时，脚本会自动安装 `bubblewrap`；以前装过 Codex 的，执行一次更新即可：
+
+```bash
+bash wsl-setup.sh --codex
+```
+
+装好后如果仍有提示，是 Codex 的后台服务还在用旧的设置：在 Codex 里输入 `/daemon` 重启它即可。Ubuntu 24.04 可能还需要加载 AppArmor 配置，脚本检测到时会给出具体命令，详见 [Codex 沙箱文档](https://learn.chatgpt.com/docs/sandboxing)。
 
 </details>
 

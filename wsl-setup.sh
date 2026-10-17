@@ -197,6 +197,28 @@ ensure_claude_deps() {
   ((${#need[@]})) || return 0
   pkg_install "${need[@]}"
 }
+# Codex sandboxes commands with the first bwrap on PATH; without it, it warns on every start and
+# falls back to a bundled helper. Never fatal: Codex still works without the system package.
+ensure_codex_deps() {
+  if ! command -v bwrap >/dev/null; then
+    pkg_install bubblewrap && hash -r || {
+      warn '安装 bubblewrap 失败；Codex 仍可使用，但启动时会提示找不到 bubblewrap。'; return 0;
+    }
+  fi
+  command -v bwrap >/dev/null || return 0
+  if timeout 10 bwrap --ro-bind / / true 2>/dev/null; then
+    ok "bubblewrap $(bwrap --version 2>/dev/null | awk '{print $NF}')（Codex 沙箱）"
+    return 0
+  fi
+  warn 'bubblewrap 已安装，但无法创建沙箱（系统限制了非特权 user namespace）。'
+  if [[ $OS_ID == ubuntu ]]; then
+    hint '按 Codex 文档加载 AppArmor 配置：sudo apt install apparmor-profiles apparmor-utils'
+    hint 'sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/'
+    hint 'sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict'
+  else
+    hint '详见：https://learn.chatgpt.com/docs/sandboxing'
+  fi
+}
 # Pure-bash "a >= b" for dotted versions; dpkg isn't available everywhere.
 version_ge() {
   local IFS=. i
@@ -236,6 +258,7 @@ install_cli() {
   fi
   before=$(tool_version "$name" || true)
   ensure_download_tools || return 1
+  [[ $name != codex ]] || ensure_codex_deps
   if [[ $name == claude ]]; then
     ensure_claude_deps || return 1
     # A native install updates itself (and keeps its configured channel); reinstall only as fallback.
@@ -346,6 +369,9 @@ finish_cli() {
   if [[ $name == claude ]]; then
     [[ -n $before ]] || hint '首次使用：运行 claude 按提示登录；诊断：claude doctor'
     [[ $PKG != apk ]] || hint 'Alpine：请在 ~/.claude/settings.json 的 env 中设置 "USE_BUILTIN_RIPGREP": "0"'
+  fi
+  if [[ $name == codex && -n $before ]]; then
+    hint '若 Codex 仍提示找不到 bubblewrap：在 Codex 中输入 /daemon 重启后台服务。'
   fi
 }
 ensure_path() {
