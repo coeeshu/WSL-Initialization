@@ -113,13 +113,18 @@ make_work() {
   mkdir -m 700 "$WORK/downloads" || return 1
 }
 
-# ---------- APT（临时清华源，不改系统配置） ----------
+# ---------- APT（临时镜像源，不改系统配置） ----------
+# Tried in order; mirrors do block IPs or go down, so a failure moves on to the next one.
+APT_MIRRORS=(mirrors.tuna.tsinghua.edu.cn mirrors.ustc.edu.cn deb.debian.org)
+declare -A MIRROR_LABEL=([mirrors.tuna.tsinghua.edu.cn]='清华源' [mirrors.ustc.edu.cn]='中科大源'
+  [deb.debian.org]='Debian 官方源')
+APT_MIRROR_IDX=0
 write_apt_sources() {
-  local scheme=${1:-https}
+  local scheme=${1:-https} host=${APT_MIRRORS[$APT_MIRROR_IDX]}
   printf '%s\n' \
-    "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] $scheme://mirrors.tuna.tsinghua.edu.cn/debian $SUITE main" \
-    "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] $scheme://mirrors.tuna.tsinghua.edu.cn/debian $SUITE-updates main" \
-    "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] $scheme://mirrors.tuna.tsinghua.edu.cn/debian-security $SUITE-security main" > "$WORK/sources.list"
+    "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] $scheme://$host/debian $SUITE main" \
+    "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] $scheme://$host/debian $SUITE-updates main" \
+    "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] $scheme://$host/debian-security $SUITE-security main" > "$WORK/sources.list"
 }
 apt_scoped() {
   as_root env DEBIAN_FRONTEND=noninteractive apt-get \
@@ -129,23 +134,44 @@ apt_scoped() {
     -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
     -o APT::Update::Error-Mode=any "$@"
 }
+# Sets up the current mirror: fresh index, plus a CA bundle bootstrapped over signed HTTP if missing.
 prepare_apt() {
+  local host=${APT_MIRRORS[$APT_MIRROR_IDX]}
   [[ -f ${WORK:-/nonexistent}/apt-ready ]] && return 0
   make_work || return 1
   [[ -r /usr/share/keyrings/debian-archive-keyring.gpg ]] || {
     fail '缺少 Debian 官方签名密钥环，请先修复基础系统；不会禁用 APT 签名校验。'; return 1;
   }
-  mkdir -p "$WORK/lists/partial" || return 1
+  # Lists are root-owned; start each mirror from an empty index.
+  as_root rm -rf -- "$WORK/lists" && mkdir -p "$WORK/lists/partial" || return 1
   if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
-    warn '缺少 CA 证书：先从清华 HTTP 源通过 Debian 签名验证安装 ca-certificates，随后切回 HTTPS。'
+    warn "缺少 CA 证书：先从${MIRROR_LABEL[$host]} HTTP 源（Debian 签名校验）安装 ca-certificates，随后切回 HTTPS。"
     write_apt_sources http || return 1
-    apt_scoped update || return 1
+    apt_scoped update -qq || return 1
     apt_scoped install -y --no-remove --no-install-recommends ca-certificates || return 1
   fi
   write_apt_sources https || return 1
-  info '刷新临时 APT 索引（清华源）…'
+  info "刷新临时 APT 索引（${MIRROR_LABEL[$host]}）…"
   apt_scoped update -qq || return 1
   touch "$WORK/apt-ready"
+}
+# Installs via the scoped source, falling back to the next mirror on any failure.
+apt_scoped_install() {
+  local host
+  while ((APT_MIRROR_IDX < ${#APT_MIRRORS[@]})); do
+    host=${APT_MIRRORS[$APT_MIRROR_IDX]}
+    if prepare_apt && apt_scoped install -y --no-remove --no-install-recommends "$@"; then
+      return 0
+    fi
+    rm -f -- "${WORK:-/nonexistent}/apt-ready"
+    APT_MIRROR_IDX=$((APT_MIRROR_IDX + 1))
+    if ((APT_MIRROR_IDX < ${#APT_MIRRORS[@]})); then
+      warn "${MIRROR_LABEL[$host]}不可用，改用${MIRROR_LABEL[${APT_MIRRORS[$APT_MIRROR_IDX]}]}重试…"
+    fi
+  done
+  APT_MIRROR_IDX=0
+  fail "所有镜像都失败了（${APT_MIRRORS[*]}），请检查网络。"
+  return 1
 }
 # ---------- 通用包管理 ----------
 pkg_install() {
@@ -154,8 +180,7 @@ pkg_install() {
   case "$PKG" in
     apt-get)
       if [[ -n $SUITE ]]; then
-        prepare_apt || return 1
-        apt_scoped install -y --no-remove --no-install-recommends "${pkgs[@]}"
+        apt_scoped_install "${pkgs[@]}"
       else
         as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq || return 1
         as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
@@ -553,10 +578,9 @@ install_docker() {
   docker_preflight || return 1
   warn '推荐使用 Docker Desktop 的 WSL Integration；原生 Engine 仅适合不装 Docker Desktop 的场景。'
   confirm '仍要安装 WSL 原生 Docker？' || return 1
-  prepare_apt || return 1
   # Debian 13 splits the CLI and build plugin out of the engine package.
   [[ $SUITE != trixie ]] || packages+=(docker-cli docker-buildx)
-  apt_scoped install -y --no-remove --no-install-recommends "${packages[@]}" || return 1
+  apt_scoped_install "${packages[@]}" || return 1
   docker --version || return 1
   # timeout must wrap the real command: it cannot exec the as_root shell function.
   if [[ $(cat /proc/1/comm) == systemd ]]; then
@@ -789,6 +813,13 @@ switch_mirror() {
   confirm '把系统 APT 源切换为清华源？' || return 1
   ensure_python || return 1
   ensure_download_tools || return 1
+  # Switching to a mirror that blocks this network would leave apt broken until restored.
+  curl -fsS -o /dev/null --retry 2 --max-time 20 \
+      https://mirrors.tuna.tsinghua.edu.cn/debian/dists/stable/Release || {
+    fail '清华源当前无法访问（可能暂时封禁了你的 IP，或网络不通），已取消切换，系统源未改动。'
+    hint '稍后再试；安装工具时脚本会自动改用中科大源或 Debian 官方源，不受影响。'
+    return 1
+  }
   root_source_helper switch /etc/apt /var/backups/coee-wsl-setup || return 1
   system_apt_update
 }
