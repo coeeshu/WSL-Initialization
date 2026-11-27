@@ -58,7 +58,9 @@ as_root() {
 prepare_path() {
   local entry current=$PATH
   local -a entries
-  PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/bin"
+  # ~/.local/bin first, as ensure_path writes it into the shell profiles. Otherwise our
+  # /usr/local/bin symlinks (root only) win and installers warn their binary is "shadowed".
+  PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
   IFS=: read -r -a entries <<< "$current"
   for entry in "${entries[@]}"; do
     # Windows PATH entries (e.g. npm's claude/codex shims) must never shadow Linux tools.
