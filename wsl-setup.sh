@@ -5,11 +5,13 @@ set -uo pipefail
 CLAUDE_URL=https://claude.ai/install.sh
 CODEX_URL=https://chatgpt.com/codex/install.sh
 CC_SWITCH_URL=https://github.com/SaladDay/cc-switch-cli/releases/latest/download/install.sh
+AGY_URL=https://antigravity.google/cli/install.sh
 CLAUDE_CHANNEL=${CLAUDE_CHANNEL:-}
-TOOLS=(claude codex cc-switch)
-declare -A TOOL_LABEL=([claude]='Claude Code' [codex]='Codex' [cc-switch]='CC Switch')
+TOOLS=(claude codex agy cc-switch)
+declare -A TOOL_LABEL=([claude]='Claude Code' [codex]='Codex' [agy]='Antigravity CLI' [cc-switch]='CC Switch')
 declare -A ACTION_LABEL=(
-  [claude]='安装 / 更新 Claude Code' [codex]='安装 / 更新 Codex' [cc-switch]='安装 / 更新 CC Switch'
+  [claude]='安装 / 更新 Claude Code' [codex]='安装 / 更新 Codex'
+  [agy]='安装 / 更新 Antigravity CLI' [cc-switch]='安装 / 更新 CC Switch'
   [docker]='检查 Docker' [docker-native]='安装原生 Docker'
   [mirror]='APT 源切换为清华源' [restore]='恢复 APT 源备份'
 )
@@ -272,6 +274,12 @@ install_cli() {
       finish_cli "$name" "$before"; return
     fi
   fi
+  # The Antigravity installer is a no-op once agy exists, so updates go through `agy update`.
+  if [[ $name == agy && -n $before && -x $HOME/.local/bin/agy ]]; then
+    info '使用 agy update 更新…'
+    "$HOME/.local/bin/agy" update </dev/null || { fail 'agy update 失败。'; return 1; }
+    finish_cli "$name" "$before"; return
+  fi
   make_work || return 1
   installer="$WORK/downloads/$name.sh"
   info "下载安装器 ${D}$url${C0}"
@@ -300,6 +308,8 @@ install_cli() {
     cc-switch)
       CC_SWITCH_INSTALL_DIR="$HOME/.local/bin" CC_SWITCH_FORCE=1 \
         bash "$installer" || return 1 ;;
+    agy)
+      bash "$installer" </dev/null || return 1 ;;
   esac
   [[ -x $HOME/.local/bin/$name ]] || { fail "安装器结束，但没有找到 ~/.local/bin/$name。"; return 1; }
   finish_cli "$name" "$before"
@@ -369,6 +379,9 @@ finish_cli() {
   if [[ $name == claude ]]; then
     [[ -n $before ]] || hint '首次使用：运行 claude 按提示登录；诊断：claude doctor'
     [[ $PKG != apk ]] || hint 'Alpine：请在 ~/.claude/settings.json 的 env 中设置 "USE_BUILTIN_RIPGREP": "0"'
+  fi
+  if [[ $name == agy && -z $before ]]; then
+    hint '首次使用：运行 agy；之后它会在后台自动更新'
   fi
   if [[ $name == codex && -n $before ]]; then
     hint '若 Codex 仍提示找不到 bubblewrap：在 Codex 中输入 /daemon 重启后台服务。'
@@ -824,9 +837,9 @@ show_status() {
   refresh_status
   header
   for name in "${TOOLS[@]}"; do
-    printf '  %-14s %s\n' "${TOOL_LABEL[$name]}" "$(tool_status_text "$name")"
+    printf '  %-16s %s\n' "${TOOL_LABEL[$name]}" "$(tool_status_text "$name")"
   done
-  printf '  %-14s %s\n' 'Docker' "$(docker_status_text)"
+  printf '  %-16s %s\n' 'Docker' "$(docker_status_text)"
   printf '\n'
 }
 render_menu() {
@@ -834,21 +847,22 @@ render_menu() {
   printf '\n  %s开发工具%s\n' "$B" "$C0"
   printf '   %s1%s  %-16s %s\n' "$CYN" "$C0" 'Claude Code' "$(tool_status_text claude)"
   printf '   %s2%s  %-16s %s\n' "$CYN" "$C0" 'Codex' "$(tool_status_text codex)"
-  printf '   %s3%s  %-16s %s\n' "$CYN" "$C0" 'CC Switch' "$(tool_status_text cc-switch)"
+  printf '   %s3%s  %-16s %s\n' "$CYN" "$C0" 'Antigravity CLI' "$(tool_status_text agy)"
+  printf '   %s4%s  %-16s %s\n' "$CYN" "$C0" 'CC Switch' "$(tool_status_text cc-switch)"
   printf '\n  %sDocker%s\n' "$B" "$C0"
-  printf '   %s4%s  %-16s %s\n' "$CYN" "$C0" 'Docker' "$(docker_status_text)"
+  printf '   %s5%s  %-16s %s\n' "$CYN" "$C0" 'Docker' "$(docker_status_text)"
   printf '\n  %s系统%s\n' "$B" "$C0"
   if [[ $OS_ID == debian ]]; then
-    printf '   %s5%s  APT 源切换为清华源 %s(先备份)%s\n' "$CYN" "$C0" "$D" "$C0"
-    printf '   %s6%s  恢复 APT 源备份\n' "$CYN" "$C0"
+    printf '   %s6%s  APT 源切换为清华源 %s(先备份)%s\n' "$CYN" "$C0" "$D" "$C0"
+    printf '   %s7%s  恢复 APT 源备份\n' "$CYN" "$C0"
   else
-    printf '   %s5  APT 源切换为清华源  (仅 Debian)%s\n' "$D" "$C0"
-    printf '   %s6  恢复 APT 源备份  (仅 Debian)%s\n' "$D" "$C0"
+    printf '   %s6  APT 源切换为清华源  (仅 Debian)%s\n' "$D" "$C0"
+    printf '   %s7  恢复 APT 源备份  (仅 Debian)%s\n' "$D" "$C0"
   fi
   if [[ -n $SUITE ]]; then
-    printf '   %s7%s  安装原生 Docker %s(不推荐与 Docker Desktop 同时使用)%s\n' "$CYN" "$C0" "$D" "$C0"
+    printf '   %s8%s  安装原生 Docker %s(不推荐与 Docker Desktop 同时使用)%s\n' "$CYN" "$C0" "$D" "$C0"
   else
-    printf '   %s7  安装原生 Docker  (仅 Debian 12 / 13)%s\n' "$D" "$C0"
+    printf '   %s8  安装原生 Docker  (仅 Debian 12 / 13)%s\n' "$D" "$C0"
   fi
   printf '\n   %sa%s  安装 / 更新全部     %su%s  只更新已安装的     %sr%s  刷新     %sq%s  退出\n' \
     "$CYN" "$C0" "$CYN" "$C0" "$CYN" "$C0" "$CYN" "$C0"
@@ -863,6 +877,7 @@ run_action() {
     claude) install_cli claude "$CLAUDE_URL" bash ;;
     codex) install_cli codex "$CODEX_URL" sh ;;
     cc-switch) install_cli cc-switch "$CC_SWITCH_URL" bash ;;
+    agy) install_cli agy "$AGY_URL" bash ;;
     docker) check_docker ;;
     docker-native) install_docker ;;
     mirror) switch_mirror ;;
@@ -903,12 +918,13 @@ expand_actions() {
     case "$key" in
       1|claude) echo claude ;;
       2|codex) echo codex ;;
-      3|cc-switch) echo cc-switch ;;
-      4|docker) echo docker ;;
-      5|mirror) echo mirror ;;
-      6|restore) echo restore ;;
-      7|docker-native) echo docker-native ;;
-      a|A|all) printf '%s\n' all claude codex cc-switch docker ;;
+      3|agy|antigravity) echo agy ;;
+      4|cc-switch) echo cc-switch ;;
+      5|docker) echo docker ;;
+      6|mirror) echo mirror ;;
+      7|restore) echo restore ;;
+      8|docker-native) echo docker-native ;;
+      a|A|all) printf '%s\n' all claude codex agy cc-switch docker ;;
       u|U|update)
         echo update
         for name in "${TOOLS[@]}"; do [[ -z $(tool_bin "$name") ]] || echo "$name"; done ;;
@@ -946,10 +962,11 @@ usage() {
 
   不带参数进入交互菜单。可同时给出多个选项，按顺序执行。
 
-  --all            一键安装 / 更新 Claude Code、Codex、CC Switch，并检查 Docker
-  --update         只更新已经安装的工具（Claude Code 使用 claude update）
+  --all            一键安装 / 更新 Claude Code、Codex、Antigravity CLI、CC Switch，并检查 Docker
+  --update         只更新已经安装的工具（Claude Code / Antigravity 使用自带的 update 命令）
   --claude         安装 / 更新 Claude Code（官方原生安装器，装到 ~/.local/bin）
   --codex          安装 / 更新 Codex
+  --antigravity    安装 / 更新 Antigravity CLI（命令 agy；也可写 --agy）
   --cc-switch      安装 / 更新 CC Switch
   --docker         检查 Docker / Docker Desktop WSL 集成（不安装任何东西）
   --docker-native  安装原生 Docker（仅 Debian 12/13，不推荐与 Docker Desktop 同时使用）
@@ -976,7 +993,7 @@ main() {
       --help|-h) usage; return 0 ;;
       --yes|-y) AUTO_YES=1 ;;
       --status) keys+=(status) ;;
-      --all|--update|--claude|--codex|--cc-switch|--docker|--docker-native|--mirror|--restore) keys+=("${arg#--}") ;;
+      --all|--update|--claude|--codex|--agy|--antigravity|--cc-switch|--docker|--docker-native|--mirror|--restore) keys+=("${arg#--}") ;;
       *) usage >&2; return 2 ;;
     esac
   done

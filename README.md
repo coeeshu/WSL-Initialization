@@ -9,7 +9,7 @@
 ![Arch](https://img.shields.io/badge/arch-x86__64%20%7C%20aarch64-555)
 ![Shell](https://img.shields.io/badge/shell-bash-4EAA25?logo=gnubash&logoColor=white)
 
-Claude Code · Codex · CC Switch · 一键更新 · Docker Desktop 集成检查 · APT 清华源
+Claude Code · Codex · Antigravity CLI · CC Switch · 一键更新 · Docker Desktop 集成检查 · APT 清华源
 
 </div>
 
@@ -21,6 +21,7 @@ Claude Code · Codex · CC Switch · 一键更新 · Docker Desktop 集成检查
 |---|---|---|
 | 🤖 | **Claude Code** | 使用官方原生安装器；官方安装器下载中断时，自动改用 curl 断点续传并做 SHA256 校验 |
 | 🧠 | **Codex** | 使用 OpenAI 官方安装器，并自动安装沙箱依赖 bubblewrap |
+| 🚀 | **Antigravity CLI** | 使用 Google 官方安装器（命令 `agy`），之后会在后台自动更新 |
 | 🔀 | **CC Switch** | 使用 [cc-switch-cli](https://github.com/SaladDay/cc-switch-cli) 官方安装器 |
 | 🔄 | **一键更新** | 只更新已安装的工具，没装的不会被额外安装 |
 | 🐳 | **Docker Desktop 检查** | 诊断 WSL Integration 状态，缺少 docker 组权限时可引导修复 |
@@ -77,15 +78,16 @@ bash wsl-setup.sh
   开发工具
    1  Claude Code      ● 2.1.282
    2  Codex            ● 0.157.0
-   3  CC Switch        ○ 未安装
+   3  Antigravity CLI  ● 1.5.18
+   4  CC Switch        ○ 未安装
 
   Docker
-   4  Docker           ● 已连接 Desktop · Engine 29.4.0 · Compose 5.1.2
+   5  Docker           ● 已连接 Desktop · Engine 29.4.0 · Compose 5.1.2
 
   系统
-   5  APT 源切换为清华源 (先备份)
-   6  恢复 APT 源备份
-   7  安装原生 Docker (不推荐与 Docker Desktop 同时使用)
+   6  APT 源切换为清华源 (先备份)
+   7  恢复 APT 源备份
+   8  安装原生 Docker (不推荐与 Docker Desktop 同时使用)
 
    a  安装 / 更新全部     u  只更新已安装的     r  刷新     q  退出
   ──────────────────────────────────────────────────
@@ -100,10 +102,11 @@ bash wsl-setup.sh
 
 | 参数 | 作用 |
 |---|---|
-| `--all` | 安装 / 更新 Claude Code、Codex、CC Switch，并检查 Docker |
-| `--update` | 只更新已安装的工具（Claude Code 使用 `claude update`） |
+| `--all` | 安装 / 更新 Claude Code、Codex、Antigravity CLI、CC Switch，并检查 Docker |
+| `--update` | 只更新已安装的工具（Claude Code / Antigravity 使用自带的 `update` 命令） |
 | `--claude` | 安装 / 更新 Claude Code |
 | `--codex` | 安装 / 更新 Codex |
+| `--antigravity` | 安装 / 更新 Antigravity CLI（也可写 `--agy`） |
 | `--cc-switch` | 安装 / 更新 CC Switch |
 | `--docker` | 检查 Docker Desktop WSL 集成（不安装任何软件） |
 | `--docker-native` | 安装原生 Docker（仅 Debian 12 / 13，不推荐与 Docker Desktop 同时使用） |
@@ -252,6 +255,8 @@ bash wsl-setup.sh --codex
 rm -f ~/.local/bin/claude && rm -rf ~/.local/share/claude
 # Codex
 rm -f ~/.local/bin/codex && rm -rf ~/.codex/packages
+# Antigravity CLI（另外删掉 ~/.bashrc 中 "# Added by Antigravity CLI installer" 下面那行）
+rm -f ~/.local/bin/agy && rm -rf ~/.cache/antigravity
 # CC Switch
 rm -f ~/.local/bin/cc-switch
 ```
