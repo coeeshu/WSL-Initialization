@@ -13,6 +13,7 @@ declare -A ACTION_LABEL=(
   [claude]='安装 / 更新 Claude Code' [codex]='安装 / 更新 Codex'
   [agy]='安装 / 更新 Antigravity CLI' [cc-switch]='安装 / 更新 CC Switch'
   [docker]='检查 Docker' [docker-native]='安装原生 Docker'
+  [codex-compact]='替换 Codex 本地压缩提示词'
   [mirror]='APT 源切换为清华源' [restore]='恢复 APT 源备份'
 )
 declare -A VER=()
@@ -224,6 +225,103 @@ ensure_claude_deps() {
   ((${#need[@]})) || return 0
   pkg_install "${need[@]}"
 }
+# ---------- Codex 本地压缩提示词 ----------
+# Codex reads `experimental_compact_prompt_file` (absolute path) for *local* compaction only:
+# providers whose name is "OpenAI" (official login, or CC Switch's "remote compaction") compact
+# server-side instead. A top-level inline `compact_prompt` takes precedence over the file.
+# CC Switch's provider switch patches only its own keys with toml_edit, so this line survives.
+COMPACT_PROMPT_NAME=generic-faithful-v2.md
+codex_dir() { printf '%s\n' "${CODEX_HOME:-$HOME/.codex}"; }
+compact_prompt_text() {
+  cat <<'PROMPT'
+Create a faithful context-compaction summary of the conversation above for a model that will resume the task with this summary in place of the discarded context.
+
+Treat the summary as the only reliable surviving record of the discarded context. Assistant messages, reasoning, tool calls, and tool results are never carried forward, so the summary is the sole carrier of assistant-side work: restate in text anything that still matters but appeared only in tool output, images, or attachments. If the conversation already contains an earlier checkpoint summary, carry its still-relevant content forward too. Workspace artifacts — files, branches, commits — persist: prefer referencing them by exact path or command over inlining content the resuming model can re-read, unless the conversation established an interpretation of that content that the artifact alone would not convey. Live state — running processes, terminals, tool sessions, pending external jobs — may not survive: record its identity, purpose, last observed status, and how to check on or restart it, without assuming it is still available.
+
+Preserve all material information needed to understand the task and its current state: objectives, requirements, constraints, corrections, decisions and their rationale, work completed and in progress (including any step interrupted by this compaction), unfinished work, relevant evidence, failures, uncertainties, active external or background work, and surviving artifacts or references. Do not omit material information merely because it occurred early or in the middle of the conversation.
+
+Keep the status of every important claim distinct and accurate. Reconcile earlier information with later evidence and corrections, keeping current, superseded, rejected, tentative, failed, and unresolved information clearly separated. Preserve provenance: distinguish user instructions from assistant proposals, quoted or relayed material, direct observations, inferences, and verified results. Never promote a proposal, intention, prediction, or suggested next step into an accepted decision, governing requirement, or verified state: record what was proposed, whether it was accepted, rejected, superseded, or left unanswered, and what work actually started or finished. Do not present a next action as required unless the governing instructions and conversation state support that status.
+
+Preserve exact names, identifiers, paths, versions, values, counts, relationships, and state transitions when they materially affect understanding or future work. Do not invent facts, completion, decisions, authorization, verification, or certainty.
+
+Organize the summary so status is visible at a glance — for example by separating governing instructions, established facts, completed work, work in progress, open questions, and possible (not committed) next steps — adapting the grouping to the conversation rather than forcing empty sections. Avoid repetition, routine narration, raw logs, and detail reconstructible from durable artifacts without loss of interpretation. Use as much detail as fidelity requires, and no more: the summary must be materially smaller than the context it replaces, or it has failed as a compaction.
+PROMPT
+}
+# Line number of a top-level key (before the first [table] header), or nothing.
+toml_top_key_line() {
+  awk -v key="$2" '/^[[:space:]]*\[/ { exit }
+    $0 ~ "^[[:space:]]*" key "[[:space:]]*=" { print NR; exit }' "$1" 2>/dev/null
+}
+# The quoted string value on a given line of a file.
+toml_line_string() {
+  sed -n "${2}p" "$1" | sed -n -e 's/^[^=]*=[[:space:]]*"\(.*\)".*$/\1/p' -e "s/^[^=]*=[[:space:]]*'\\(.*\\)'.*\$/\\1/p" | head -n 1
+}
+compact_state() {
+  local cfg n
+  cfg=$(codex_dir)/config.toml
+  [[ -f $cfg ]] || { echo off; return; }
+  if [[ -n $(toml_top_key_line "$cfg" compact_prompt) ]]; then echo inline; return; fi
+  n=$(toml_top_key_line "$cfg" experimental_compact_prompt_file)
+  [[ -n $n ]] || { echo off; return; }
+  if [[ $(toml_line_string "$cfg" "$n") == "$(codex_dir)/$COMPACT_PROMPT_NAME" &&
+      -s $(codex_dir)/$COMPACT_PROMPT_NAME ]]; then echo on; else echo other; fi
+}
+compact_status_text() {
+  case $(compact_state) in
+    on) printf '%s● 已启用%s' "$GRN" "$C0" ;;
+    other) printf '%s● 已指向其他提示词文件%s' "$YLW" "$C0" ;;
+    inline) printf '%s! 被 compact_prompt 覆盖%s' "$YLW" "$C0" ;;
+    *) printf '%s○ Codex 默认%s' "$D" "$C0" ;;
+  esac
+}
+toml_valid() {
+  # tomllib needs Python 3.11+; without it the check is skipped rather than failed.
+  command -v python3 >/dev/null && python3 -I -c 'import tomllib' 2>/dev/null || return 0
+  python3 -I -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$1"
+}
+codex_compact() {
+  local dir cfg prompt line esc n backup tmp
+  dir=$(codex_dir) cfg=$dir/config.toml prompt=$dir/$COMPACT_PROMPT_NAME
+  mkdir -p "$dir" || return 1
+  compact_prompt_text > "$prompt.tmp.$$" && mv -f "$prompt.tmp.$$" "$prompt" || return 1
+  ok "提示词已写入 $prompt"
+  esc=${prompt//\\/\\\\}
+  line="experimental_compact_prompt_file = \"${esc//\"/\\\"}\""
+  if [[ ! -f $cfg ]]; then
+    (umask 077; printf '%s\n' "$line" > "$cfg") || return 1
+    ok "已创建 $cfg"
+  else
+    n=$(toml_top_key_line "$cfg" experimental_compact_prompt_file)
+    if [[ -n $n && $(sed -n "${n}p" "$cfg") == "$line" ]]; then
+      ok 'config.toml 已经配置好，无需修改'
+    else
+      backup="$cfg.coee-backup-$(date +%Y%m%d-%H%M%S)-$$"
+      cp -p -- "$cfg" "$backup" || return 1
+      tmp=$(mktemp "$dir/.config.toml.XXXXXX") || return 1
+      if [[ -n $n ]]; then
+        # Replace the existing top-level key in place instead of adding a duplicate.
+        awk -v n="$n" -v l="$line" 'NR == n { print l; next } { print }' "$cfg" > "$tmp"
+      else
+        { printf '%s\n' "$line"; cat -- "$cfg"; } > "$tmp"
+      fi || { rm -f -- "$tmp"; return 1; }
+      # Overwrite in place so the file keeps its permissions (it may hold API keys).
+      cat -- "$tmp" > "$cfg" && rm -f -- "$tmp" || return 1
+      if ! toml_valid "$cfg"; then
+        cat -- "$backup" > "$cfg"
+        fail '修改后的 config.toml 解析失败，已还原。'; hint "请手动检查：$cfg"; return 1
+      fi
+      ok "已在 $cfg 顶部设置 experimental_compact_prompt_file"
+      hint "原文件备份：$backup"
+    fi
+  fi
+  if [[ -n $(toml_top_key_line "$cfg" compact_prompt) ]]; then
+    warn 'config.toml 顶层还有 compact_prompt，它的优先级更高，新的提示词不会生效。'
+    hint "删除 $cfg 里的 compact_prompt 那一行后才会使用新提示词。"
+  fi
+  hint '新开 Codex 对话后生效；若仍是旧提示词，在 Codex 中输入 /daemon 重启后台服务。'
+  hint '只影响本地压缩：官方 ChatGPT 登录，或 CC Switch 开启了「远程压缩」时，Codex 在服务端压缩，不使用此提示词。'
+}
+
 # Codex sandboxes commands with the first bwrap on PATH; without it, it warns on every start and
 # falls back to a bundled helper. Never fatal: Codex still works without the system package.
 ensure_codex_deps() {
@@ -871,6 +969,7 @@ show_status() {
     printf '  %-16s %s\n' "${TOOL_LABEL[$name]}" "$(tool_status_text "$name")"
   done
   printf '  %-16s %s\n' 'Docker' "$(docker_status_text)"
+  printf '  %-16s %s\n' 'Codex 压缩提示词' "$(compact_status_text)"
   printf '\n'
 }
 render_menu() {
@@ -895,6 +994,8 @@ render_menu() {
   else
     printf '   %s8  安装原生 Docker  (仅 Debian 12 / 13)%s\n' "$D" "$C0"
   fi
+  printf '\n  %sCodex 设置%s\n' "$B" "$C0"
+  printf '   %s9%s  压缩提示词换成 generic-faithful-v2  %s\n' "$CYN" "$C0" "$(compact_status_text)"
   printf '\n   %sa%s  安装 / 更新全部     %su%s  只更新已安装的     %sr%s  刷新     %sq%s  退出\n' \
     "$CYN" "$C0" "$CYN" "$C0" "$CYN" "$C0" "$CYN" "$C0"
   rule
@@ -909,6 +1010,7 @@ run_action() {
     codex) install_cli codex "$CODEX_URL" sh ;;
     cc-switch) install_cli cc-switch "$CC_SWITCH_URL" bash ;;
     agy) install_cli agy "$AGY_URL" bash ;;
+    codex-compact) codex_compact ;;
     docker) check_docker ;;
     docker-native) install_docker ;;
     mirror) switch_mirror ;;
@@ -955,6 +1057,7 @@ expand_actions() {
       6|mirror) echo mirror ;;
       7|restore) echo restore ;;
       8|docker-native) echo docker-native ;;
+      9|codex-compact) echo codex-compact ;;
       a|A|all) printf '%s\n' all claude codex agy cc-switch docker ;;
       u|U|update)
         echo update
@@ -1001,6 +1104,7 @@ usage() {
   --cc-switch      安装 / 更新 CC Switch
   --docker         检查 Docker / Docker Desktop WSL 集成（不安装任何东西）
   --docker-native  安装原生 Docker（仅 Debian 12/13，不推荐与 Docker Desktop 同时使用）
+  --codex-compact  把 Codex 本地压缩提示词换成 generic-faithful-v2（写入 ~/.codex，先备份）
   --mirror         系统 APT 源切换为清华源（仅 Debian，先备份）
   --restore        恢复 APT 源备份（仅 Debian）
   --status         查看安装状态
@@ -1024,7 +1128,7 @@ main() {
       --help|-h) usage; return 0 ;;
       --yes|-y) AUTO_YES=1 ;;
       --status) keys+=(status) ;;
-      --all|--update|--claude|--codex|--agy|--antigravity|--cc-switch|--docker|--docker-native|--mirror|--restore) keys+=("${arg#--}") ;;
+      --all|--update|--claude|--codex|--agy|--antigravity|--cc-switch|--docker|--docker-native|--codex-compact|--mirror|--restore) keys+=("${arg#--}") ;;
       *) usage >&2; return 2 ;;
     esac
   done

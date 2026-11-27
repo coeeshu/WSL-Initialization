@@ -22,6 +22,7 @@ Claude Code · Codex · Antigravity CLI · CC Switch · 一键更新 · Docker D
 | 🤖 | **Claude Code** | 使用官方原生安装器；官方安装器下载中断时，自动改用 curl 断点续传并做 SHA256 校验 |
 | 🧠 | **Codex** | 使用 OpenAI 官方安装器，并自动安装沙箱依赖 bubblewrap |
 | 🚀 | **Antigravity CLI** | 使用 Google 官方安装器（命令 `agy`），之后会在后台自动更新 |
+| 🗜️ | **Codex 压缩提示词** | 把 Codex 的本地上下文压缩提示词换成更忠实的 generic-faithful-v2，兼容 CC Switch 切换供应商 |
 | 🔀 | **CC Switch** | 使用 [cc-switch-cli](https://github.com/SaladDay/cc-switch-cli) 官方安装器 |
 | 🔄 | **一键更新** | 只更新已安装的工具，没装的不会被额外安装 |
 | 🐳 | **Docker Desktop 检查** | 诊断 WSL Integration 状态，缺少 docker 组权限时可引导修复 |
@@ -89,6 +90,9 @@ bash wsl-setup.sh
    7  恢复 APT 源备份
    8  安装原生 Docker (不推荐与 Docker Desktop 同时使用)
 
+  Codex 设置
+   9  压缩提示词换成 generic-faithful-v2  ● 已启用
+
    a  安装 / 更新全部     u  只更新已安装的     r  刷新     q  退出
   ──────────────────────────────────────────────────
   选择 (可多选，如 1 3) ›
@@ -110,6 +114,7 @@ bash wsl-setup.sh
 | `--cc-switch` | 安装 / 更新 CC Switch |
 | `--docker` | 检查 Docker Desktop WSL 集成（不安装任何软件） |
 | `--docker-native` | 安装原生 Docker（仅 Debian 12 / 13，不推荐与 Docker Desktop 同时使用） |
+| `--codex-compact` | 把 Codex 本地压缩提示词换成 generic-faithful-v2（修改前备份 `config.toml`） |
 | `--mirror` | 系统 APT 源切换为清华源（仅 Debian，自动备份） |
 | `--restore` | 从备份恢复 APT 源（仅 Debian） |
 | `--status` | 查看安装状态 |
@@ -238,6 +243,32 @@ bash wsl-setup.sh --codex
 ```
 
 装好后如果仍有提示，是 Codex 的后台服务还在用旧的设置：在 Codex 里输入 `/daemon` 重启它即可。Ubuntu 24.04 可能还需要加载 AppArmor 配置，脚本检测到时会给出具体命令，详见 [Codex 沙箱文档](https://learn.chatgpt.com/docs/sandboxing)。
+
+</details>
+
+<details>
+<summary><b>Codex 压缩提示词是怎么替换的？和 CC Switch 冲突吗？</b></summary>
+
+`--codex-compact`（菜单第 9 项）做两件事：
+
+1. 把提示词写到 `~/.codex/generic-faithful-v2.md`（设置了 `CODEX_HOME` 时写到那个目录）
+2. 在 `~/.codex/config.toml` **顶部**加一行：
+   ```toml
+   experimental_compact_prompt_file = "/home/你/.codex/generic-faithful-v2.md"
+   ```
+   这一项必须写在顶层，也就是第一个 `[表]` 之前。修改前会备份原文件，改完会校验 TOML 格式，出错就自动还原。重复运行不会重复添加。
+
+新开一个 Codex 对话就会生效。
+
+**和 CC Switch 不冲突**：CC Switch 切换供应商时，只改 `model`、`model_provider`、`[model_providers.custom]` 等它自己管理的键，文件里的其他内容原样保留。已核对 CC Switch 源码，并用 CC Switch 5.11.4 实际来回切换供应商验证过，这一行始终保留。
+
+**什么情况下不生效**：
+
+- **官方 ChatGPT 登录**，或在 CC Switch 中给供应商开了「远程压缩」：Codex 会在服务端压缩，不使用本地提示词
+- `config.toml` 顶层已经有 `compact_prompt = "..."`：它的优先级高于文件，脚本检测到时会提示你删除
+- 用 `cc-switch start codex` 临时启动：它会使用一个单独的临时 `CODEX_HOME`，不读取 `~/.codex/config.toml`
+
+**还原**：删掉 `config.toml` 里 `experimental_compact_prompt_file` 那一行即可，或者用脚本生成的 `config.toml.coee-backup-*` 备份覆盖回去。
 
 </details>
 
